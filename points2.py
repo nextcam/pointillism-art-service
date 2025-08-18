@@ -1,10 +1,11 @@
 from flask import Flask, request, send_file, jsonify, render_template_string
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageEnhance
 import numpy as np
 import io
 import os
 import xml.etree.ElementTree as ET
 from werkzeug.utils import secure_filename
+import math
 
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
@@ -19,7 +20,7 @@ HTML_TEMPLATE = '''
     <style>
         body {
             font-family: Arial, sans-serif;
-            max-width: 800px;
+            max-width: 900px;
             margin: 0 auto;
             padding: 20px;
             background-color: #f5f5f5;
@@ -38,15 +39,56 @@ HTML_TEMPLATE = '''
         .upload-section {
             border: 2px dashed #ccc;
             border-radius: 10px;
-            padding: 30px;
+            padding: 40px;
             text-align: center;
             margin-bottom: 20px;
+            transition: all 0.3s ease;
+            position: relative;
+            min-height: 120px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
         }
-        .upload-section:hover {
-            border-color: #999;
+        .upload-section.drag-over {
+            border-color: #4CAF50;
+            background-color: #f0f8f0;
+            transform: scale(1.02);
+        }
+        .upload-section.has-image {
+            border-color: #4CAF50;
+            background-color: #f9fff9;
+        }
+        .upload-icon {
+            font-size: 48px;
+            color: #ccc;
+            margin-bottom: 10px;
+        }
+        .upload-section.has-image .upload-icon {
+            color: #4CAF50;
+        }
+        .upload-text {
+            font-size: 16px;
+            color: #666;
+            margin-bottom: 15px;
+        }
+        .upload-section.has-image .upload-text {
+            color: #4CAF50;
+            font-weight: bold;
         }
         input[type="file"] {
             margin: 10px 0;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+        }
+        .image-preview {
+            max-width: 200px;
+            max-height: 150px;
+            margin-top: 15px;
+            border-radius: 5px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+            display: none;
         }
         .controls {
             display: flex;
@@ -79,16 +121,43 @@ HTML_TEMPLATE = '''
             display: inline;
             font-weight: normal;
             margin-right: 20px;
+            cursor: pointer;
         }
-        .color-picker-group {
+        .color-picker-group, .gradient-group {
             margin: 15px 0;
             display: none;
         }
-        .color-picker-group.active {
+        .color-picker-group.active, .gradient-group.active {
             display: block;
         }
+        .color-options {
+            display: flex;
+            gap: 20px;
+            margin: 15px 0;
+            flex-wrap: wrap;
+        }
+        .color-option {
+            flex: 1;
+            min-width: 140px;
+        }
+        .gradient-colors {
+            display: flex;
+            gap: 15px;
+            margin: 10px 0;
+            align-items: center;
+        }
+        .gradient-colors > div {
+            flex: 1;
+        }
+        .gradient-direction {
+            margin: 15px 0;
+        }
+        .gradient-direction select {
+            width: 100%;
+            padding: 8px;
+        }
         input[type="color"] {
-            width: 50px;
+            width: 60px;
             height: 40px;
             border: none;
             border-radius: 5px;
@@ -113,9 +182,14 @@ HTML_TEMPLATE = '''
             cursor: pointer;
             font-size: 16px;
             margin: 10px 5px;
+            transition: background 0.3s ease;
         }
         button:hover {
             background: #45a049;
+        }
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
         }
         .results {
             margin-top: 30px;
@@ -141,6 +215,19 @@ HTML_TEMPLATE = '''
             text-align: center;
             color: #666;
         }
+        .loading .spinner {
+            border: 3px solid #f3f3f3;
+            border-top: 3px solid #4CAF50;
+            border-radius: 50%;
+            width: 30px;
+            height: 30px;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 15px;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
         .footer {
             text-align: center;
             margin-top: 40px;
@@ -153,67 +240,143 @@ HTML_TEMPLATE = '''
             color: #8A2BE2;
             font-size: 1.2em;
         }
+        .advanced-controls {
+            background: #f0f0f0;
+            padding: 20px;
+            border-radius: 8px;
+            margin: 20px 0;
+        }
+        .advanced-controls h3 {
+            margin-top: 0;
+            color: #333;
+        }
     </style>
 </head>
 <body>
     <div class="container">
         <h1>🎨 Conversor Pontilhista</h1>
         
-        <div class="upload-section">
-            <p>Selecione uma imagem para converter em arte pontilhista</p>
+        <div class="upload-section" id="uploadSection">
+            <div class="upload-icon" id="uploadIcon">📷</div>
+            <div class="upload-text" id="uploadText">Arraste uma imagem aqui ou clique para selecionar</div>
             <input type="file" id="imageFile" accept="image/*" />
+            <img id="imagePreview" class="image-preview" />
         </div>
         
         <div class="mode-section">
             <h3>🎨 Modo de Renderização</h3>
             <div class="radio-group">
-                <label><input type="radio" name="mode" value="colorful" checked> Colorido (cores originais)</label>
-                <label><input type="radio" name="mode" value="monochrome"> Monocromático (cor única)</label>
+                <label><input type="radio" name="mode" value="colorful" checked> Colorido (cores originais da imagem)</label>
+                <label><input type="radio" name="mode" value="monochrome"> Monocromático (uma cor)</label>
+                <label><input type="radio" name="mode" value="gradient"> Gradiente (duas cores)</label>
             </div>
+            
             <div class="color-picker-group" id="colorPickerGroup">
-                <label for="dotColor">Cor dos Pontos:</label>
-                <input type="color" id="dotColor" value="#000000">
+                <div class="color-options">
+                    <div class="color-option">
+                        <label for="dotColor">Cor dos Pontos:</label>
+                        <input type="color" id="dotColor" value="#000000">
+                    </div>
+                    <div class="color-option">
+                        <label for="bgColor">Cor do Fundo:</label>
+                        <input type="color" id="bgColor" value="#ffffff">
+                    </div>
+                </div>
+            </div>
+            
+            <div class="gradient-group" id="gradientGroup">
+                <h4>🎨 Cores do Gradiente dos Pontos</h4>
+                <div class="gradient-colors">
+                    <div>
+                        <label for="gradientColor1">Cor 1 (Sombras):</label>
+                        <input type="color" id="gradientColor1" value="#000080">
+                    </div>
+                    <div>
+                        <label for="gradientColor2">Cor 2 (Luzes):</label>
+                        <input type="color" id="gradientColor2" value="#FFD700">
+                    </div>
+                </div>
+                
+                <h4>🖼️ Cor do Fundo</h4>
+                <div class="color-options">
+                    <div class="color-option">
+                        <label for="gradientBgColor">Cor do Fundo:</label>
+                        <input type="color" id="gradientBgColor" value="#ffffff">
+                    </div>
+                </div>
+                
+                <div class="gradient-direction">
+                    <label for="gradientDirection">Direção do Gradiente:</label>
+                    <select id="gradientDirection">
+                        <option value="horizontal">Horizontal (esquerda → direita)</option>
+                        <option value="vertical">Vertical (cima → baixo)</option>
+                        <option value="diagonal1">Diagonal ↘</option>
+                        <option value="diagonal2">Diagonal ↙</option>
+                        <option value="radial">Radial (centro → bordas)</option>
+                    </select>
+                </div>
+                <div class="control-group">
+                    <label for="gradientInfluence">Intensidade do Gradiente: <span id="gradientInfluenceValue">0.7</span></label>
+                    <input type="range" id="gradientInfluence" min="0" max="1" step="0.1" value="0.7">
+                    <small style="color: #666; font-size: 12px; display: block; margin-top: 5px;">
+                        0 = gradiente suave (cores "fora da imagem"), 1 = gradiente intenso (cores "dentro da imagem")
+                    </small>
+                </div>
             </div>
         </div>
         
         <div class="controls">
             <div class="control-group">
                 <label for="dotSize">Tamanho dos Pontos: <span id="dotSizeValue">8</span></label>
-                <input type="range" id="dotSize" min="3" max="20" value="8">
+                <input type="range" id="dotSize" min="1" max="50" value="8">
             </div>
             
             <div class="control-group">
                 <label for="spacing">Espaçamento: <span id="spacingValue">12</span></label>
-                <input type="range" id="spacing" min="5" max="30" value="12">
-            </div>
-            
-            <div class="control-group">
-                <label for="contrast">Contraste: <span id="contrastValue">1.2</span></label>
-                <input type="range" id="contrast" min="0.5" max="2.0" step="0.1" value="1.2">
+                <input type="range" id="spacing" min="0" max="50" value="12">
             </div>
             
             <div class="control-group">
                 <label for="minDotSize">Tamanho Mínimo (fundo): <span id="minDotSizeValue">2</span></label>
-                <input type="range" id="minDotSize" min="1" max="8" value="2">
+                <input type="range" id="minDotSize" min="0" max="8" value="2">
             </div>
         </div>
         
-        <div class="controls">
-            <div class="control-group">
-                <label for="exportFormat">Formato de Exportação:</label>
-                <select id="exportFormat">
-                    <option value="svg">SVG (Vetorial)</option>
-                    <option value="png">PNG (Imagem)</option>
-                </select>
+        <div class="advanced-controls">
+            <h3>⚙️ Controles Avançados</h3>
+            <div class="controls">
+                <div class="control-group">
+                    <label for="brightness">Brilho: <span id="brightnessValue">1.0</span></label>
+                    <input type="range" id="brightness" min="0.3" max="2.0" step="0.1" value="1.0">
+                </div>
+                
+                <div class="control-group">
+                    <label for="contrast">Contraste: <span id="contrastValue">1.0</span></label>
+                    <input type="range" id="contrast" min="0.5" max="2.0" step="0.1" value="1.0">
+                </div>
+                
+                <div class="control-group">
+                    <label for="saturation">Saturação: <span id="saturationValue">1.0</span></label>
+                    <input type="range" id="saturation" min="0" max="2.0" step="0.1" value="1.0">
+                </div>
+                
+                <div class="control-group">
+                    <label for="exportFormat">Formato de Exportação:</label>
+                    <select id="exportFormat">
+                        <option value="svg">SVG (Vetorial)</option>
+                        <option value="png">PNG (Imagem)</option>
+                    </select>
+                </div>
             </div>
         </div>
         
         <div style="text-align: center;">
-            <button onclick="convertImage()">Converter Imagem</button>
+            <button onclick="convertImage()" id="convertBtn">Converter Imagem</button>
             <button onclick="downloadResult()" id="downloadBtn" style="display: none;">Download Resultado</button>
         </div>
         
         <div class="loading" id="loading">
+            <div class="spinner"></div>
             <p>Processando imagem... Aguarde...</p>
         </div>
         
@@ -237,38 +400,93 @@ HTML_TEMPLATE = '''
 
     <script>
         let currentImageData = null;
+        
+        // Configurar drag and drop
+        const uploadSection = document.getElementById('uploadSection');
+        const fileInput = document.getElementById('imageFile');
+        const imagePreview = document.getElementById('imagePreview');
+        const uploadIcon = document.getElementById('uploadIcon');
+        const uploadText = document.getElementById('uploadText');
+
+        // Eventos de drag and drop
+        uploadSection.addEventListener('click', () => fileInput.click());
+        
+        uploadSection.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            uploadSection.classList.add('drag-over');
+        });
+        
+        uploadSection.addEventListener('dragleave', (e) => {
+            e.preventDefault();
+            uploadSection.classList.remove('drag-over');
+        });
+        
+        uploadSection.addEventListener('drop', (e) => {
+            e.preventDefault();
+            uploadSection.classList.remove('drag-over');
+            const files = e.dataTransfer.files;
+            if (files.length > 0) {
+                fileInput.files = files;
+                handleFileSelect(files[0]);
+            }
+        });
+        
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files.length > 0) {
+                handleFileSelect(e.target.files[0]);
+            }
+        });
+        
+        function handleFileSelect(file) {
+            if (file && file.type.startsWith('image/')) {
+                const reader = new FileReader();
+                reader.onload = function(e) {
+                    imagePreview.src = e.target.result;
+                    imagePreview.style.display = 'block';
+                    uploadSection.classList.add('has-image');
+                    uploadIcon.textContent = '✅';
+                    uploadText.textContent = `Imagem selecionada: ${file.name}`;
+                };
+                reader.readAsDataURL(file);
+            }
+        }
 
         // Atualizar valores dos sliders
-        document.getElementById('dotSize').oninput = function() {
-            document.getElementById('dotSizeValue').textContent = this.value;
-        }
+        const sliders = [
+            'dotSize', 'spacing', 'contrast', 'minDotSize', 
+            'brightness', 'saturation', 'gradientInfluence'
+        ];
         
-        document.getElementById('spacing').oninput = function() {
-            document.getElementById('spacingValue').textContent = this.value;
-        }
+        sliders.forEach(id => {
+            const slider = document.getElementById(id);
+            const valueSpan = document.getElementById(id + 'Value');
+            if (slider && valueSpan) {
+                slider.oninput = function() {
+                    valueSpan.textContent = this.value;
+                }
+            }
+        });
         
-        document.getElementById('contrast').oninput = function() {
-            document.getElementById('contrastValue').textContent = this.value;
-        }
-        
-        document.getElementById('minDotSize').oninput = function() {
-            document.getElementById('minDotSizeValue').textContent = this.value;
-        }
-        
-        // Mostrar/ocultar seletor de cor baseado no modo
+        // Mostrar/ocultar controles baseado no modo
         document.querySelectorAll('input[name="mode"]').forEach(radio => {
             radio.addEventListener('change', function() {
                 const colorGroup = document.getElementById('colorPickerGroup');
+                const gradientGroup = document.getElementById('gradientGroup');
+                
+                // Esconder todos primeiro
+                colorGroup.classList.remove('active');
+                gradientGroup.classList.remove('active');
+                
+                // Mostrar o apropriado
                 if (this.value === 'monochrome') {
                     colorGroup.classList.add('active');
-                } else {
-                    colorGroup.classList.remove('active');
+                } else if (this.value === 'gradient') {
+                    gradientGroup.classList.add('active');
                 }
             });
         });
 
         function convertImage() {
-            const fileInput = document.getElementById('imageFile');
             const file = fileInput.files[0];
             
             if (!file) {
@@ -281,18 +499,29 @@ HTML_TEMPLATE = '''
             formData.append('dot_size', document.getElementById('dotSize').value);
             formData.append('spacing', document.getElementById('spacing').value);
             formData.append('contrast', document.getElementById('contrast').value);
+            formData.append('brightness', document.getElementById('brightness').value);
+            formData.append('saturation', document.getElementById('saturation').value);
             formData.append('min_dot_size', document.getElementById('minDotSize').value);
             formData.append('export_format', document.getElementById('exportFormat').value);
             
-            // Modo e cor
+            // Modo e configurações específicas
             const mode = document.querySelector('input[name="mode"]:checked').value;
             formData.append('mode', mode);
+            
             if (mode === 'monochrome') {
                 formData.append('dot_color', document.getElementById('dotColor').value);
+                formData.append('bg_color', document.getElementById('bgColor').value);
+            } else if (mode === 'gradient') {
+                formData.append('gradient_color1', document.getElementById('gradientColor1').value);
+                formData.append('gradient_color2', document.getElementById('gradientColor2').value);
+                formData.append('gradient_bg_color', document.getElementById('gradientBgColor').value);
+                formData.append('gradient_direction', document.getElementById('gradientDirection').value);
+                formData.append('gradient_influence', document.getElementById('gradientInfluence').value);
             }
 
             document.getElementById('loading').style.display = 'block';
             document.getElementById('results').style.display = 'none';
+            document.getElementById('convertBtn').disabled = true;
 
             fetch('/convert', {
                 method: 'POST',
@@ -332,11 +561,13 @@ HTML_TEMPLATE = '''
                 document.getElementById('loading').style.display = 'none';
                 document.getElementById('results').style.display = 'block';
                 document.getElementById('downloadBtn').style.display = 'inline-block';
+                document.getElementById('convertBtn').disabled = false;
             })
             .catch(error => {
                 console.error('Erro:', error);
                 alert('Erro ao processar imagem: ' + error.message);
                 document.getElementById('loading').style.display = 'none';
+                document.getElementById('convertBtn').disabled = false;
             });
         }
 
@@ -365,13 +596,61 @@ def hex_to_rgb(hex_color):
     hex_color = hex_color.lstrip('#')
     return tuple(int(hex_color[i:i+2], 16) for i in (0, 2, 4))
 
-def create_pointillism_effect(image, dot_size=8, spacing=12, contrast=1.2, mode='colorful', dot_color='#000000', min_dot_size=2):
+def rgb_to_hex(rgb):
+    """Converte RGB para hexadecimal"""
+    return f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
+
+def interpolate_color(color1, color2, factor):
+    """Interpola entre duas cores"""
+    return tuple(int(color1[i] + (color2[i] - color1[i]) * factor) for i in range(3))
+
+def get_gradient_factor(x, y, width, height, direction):
+    """Calcula o fator do gradiente baseado na posição e direção"""
+    if direction == 'horizontal':
+        return x / width
+    elif direction == 'vertical':
+        return y / height
+    elif direction == 'diagonal1':  # ↘
+        return (x + y) / (width + height)
+    elif direction == 'diagonal2':  # ↙
+        return (width - x + y) / (width + height)
+    elif direction == 'radial':
+        center_x, center_y = width / 2, height / 2
+        max_distance = math.sqrt((width/2)**2 + (height/2)**2)
+        distance = math.sqrt((x - center_x)**2 + (y - center_y)**2)
+        return min(distance / max_distance, 1.0)
+    return 0
+
+def enhance_image(image, brightness=1.0, contrast=1.0, saturation=1.0):
+    """Aplica melhorias à imagem"""
+    if brightness != 1.0:
+        enhancer = ImageEnhance.Brightness(image)
+        image = enhancer.enhance(brightness)
+    
+    if contrast != 1.0:
+        enhancer = ImageEnhance.Contrast(image)
+        image = enhancer.enhance(contrast)
+    
+    if saturation != 1.0:
+        enhancer = ImageEnhance.Color(image)
+        image = enhancer.enhance(saturation)
+    
+    return image
+
+def create_pointillism_effect(image, dot_size=8, spacing=12, brightness=1.0, contrast=1.0, 
+                            saturation=1.0, mode='colorful', dot_color='#000000', bg_color='#ffffff',
+                            gradient_color1='#000080', gradient_color2='#FFD700', 
+                            gradient_bg_color='#ffffff',
+                            gradient_direction='horizontal', gradient_influence=0.7, min_dot_size=2):
     """
-    Cria efeito pontilhista na imagem
+    Cria efeito pontilhista na imagem com controle separado de cores
     """
     # Converter para RGB se necessário
     if image.mode != 'RGB':
         image = image.convert('RGB')
+    
+    # Aplicar melhorias à imagem
+    image = enhance_image(image, brightness, contrast, saturation)
     
     # Redimensionar se muito grande (para performance)
     max_size = 1200
@@ -382,19 +661,30 @@ def create_pointillism_effect(image, dot_size=8, spacing=12, contrast=1.2, mode=
     
     width, height = image.size
     
-    # Criar nova imagem com fundo branco
-    result = Image.new('RGB', (width, height), 'white')
-    draw = ImageDraw.Draw(result)
-    
-    # Converter para array numpy para processamento mais rápido
+    # Converter para array numpy
     img_array = np.array(image)
     
-    # Aplicar contraste
-    img_array = np.clip(img_array * contrast, 0, 255).astype(np.uint8)
-    
-    # Se modo monocromático, converter cor hex para RGB
+    # Preparar cores baseado no modo
     if mode == 'monochrome':
-        mono_color = hex_to_rgb(dot_color)
+        dot_rgb = hex_to_rgb(dot_color)
+        bg_rgb = hex_to_rgb(bg_color)
+    elif mode == 'gradient':
+        grad_color1 = hex_to_rgb(gradient_color1)
+        grad_color2 = hex_to_rgb(gradient_color2)
+        bg_rgb = hex_to_rgb(gradient_bg_color)
+    
+    # Criar fundo baseado no modo
+    if mode == 'monochrome':
+        # Fundo com cor selecionada
+        result = Image.new('RGB', (width, height), bg_rgb)
+    elif mode == 'gradient':
+        # Fundo sólido com cor selecionada
+        result = Image.new('RGB', (width, height), bg_rgb)
+    else:
+        # Fundo branco padrão para modo colorido
+        result = Image.new('RGB', (width, height), 'white')
+    
+    draw = ImageDraw.Draw(result)
     
     # Desenhar pontos em grade
     for y in range(0, height, spacing):
@@ -412,17 +702,45 @@ def create_pointillism_effect(image, dot_size=8, spacing=12, contrast=1.2, mode=
                 # Calcular intensidade (brilho) para determinar tamanho do ponto
                 intensity = sum(avg_color) / (3 * 255)  # 0 a 1
                 
+                # Determinar cor e tamanho baseado no modo
                 if mode == 'colorful':
-                    # Modo colorido: pontos maiores para áreas escuras
                     point_size = int(dot_size * (1.2 - intensity))
                     point_color = avg_color
-                else:
-                    # Modo monocromático: pontos maiores para áreas escuras, mínimo para fundo
-                    if intensity > 0.8:  # Área muito clara (fundo)
+                
+                elif mode == 'monochrome':
+                    if intensity > 0.8:  # Área muito clara
                         point_size = min_dot_size
                     else:
                         point_size = int(dot_size * (1.2 - intensity))
-                    point_color = mono_color
+                    
+                    point_color = dot_rgb
+                
+                elif mode == 'gradient':
+                    # Calcular fator do gradiente para esta posição
+                    gradient_factor = get_gradient_factor(x, y, width, height, gradient_direction)
+                    
+                    if intensity > 0.8:
+                        point_size = min_dot_size
+                    else:
+                        point_size = int(dot_size * (1.2 - intensity))
+                    
+                    # Aplicar intensidade do gradiente:
+                    # gradient_influence próximo de 0: gradiente suave (cores "fora")
+                    # gradient_influence próximo de 1: gradiente intenso (cores "dentro")
+                    
+                    # Expandir ou comprimir o gradiente baseado na intensidade
+                    if gradient_influence < 0.5:
+                        # Gradiente suave: expandir além dos limites da imagem
+                        expanded_factor = (gradient_factor - 0.5) * (1 + (1 - gradient_influence)) + 0.5
+                        expanded_factor = max(0, min(1, expanded_factor))
+                    else:
+                        # Gradiente intenso: comprimir dentro da imagem
+                        compression = gradient_influence * 2  # 1 a 2
+                        compressed_factor = (gradient_factor - 0.5) * compression + 0.5
+                        compressed_factor = max(0, min(1, compressed_factor))
+                        expanded_factor = compressed_factor
+                    
+                    point_color = interpolate_color(grad_color1, grad_color2, expanded_factor)
                 
                 point_size = max(min_dot_size, min(point_size, dot_size))
                 
@@ -437,16 +755,23 @@ def create_pointillism_effect(image, dot_size=8, spacing=12, contrast=1.2, mode=
     
     return result
 
-def create_pointillism_svg(image, dot_size=8, spacing=12, contrast=1.2, mode='colorful', dot_color='#000000', min_dot_size=2):
+def create_pointillism_svg(image, dot_size=8, spacing=12, brightness=1.0, contrast=1.0, 
+                         saturation=1.0, mode='colorful', dot_color='#000000', bg_color='#ffffff',
+                         gradient_color1='#000080', gradient_color2='#FFD700', 
+                         gradient_bg_color='#ffffff',
+                         gradient_direction='horizontal', gradient_influence=0.7, min_dot_size=2):
     """
-    Cria efeito pontilhista em formato SVG
+    Cria efeito pontilhista em formato SVG com controle separado de cores
     """
     # Converter para RGB se necessário
     if image.mode != 'RGB':
         image = image.convert('RGB')
     
+    # Aplicar melhorias à imagem
+    image = enhance_image(image, brightness, contrast, saturation)
+    
     # Redimensionar se muito grande (para performance)
-    max_size = 800  # Menor para SVG para não ficar muito pesado
+    max_size = 800  # Menor para SVG
     if max(image.size) > max_size:
         ratio = max_size / max(image.size)
         new_size = tuple(int(dim * ratio) for dim in image.size)
@@ -456,7 +781,6 @@ def create_pointillism_svg(image, dot_size=8, spacing=12, contrast=1.2, mode='co
     
     # Converter para array numpy
     img_array = np.array(image)
-    img_array = np.clip(img_array * contrast, 0, 255).astype(np.uint8)
     
     # Criar SVG
     root = ET.Element('svg')
@@ -465,11 +789,30 @@ def create_pointillism_svg(image, dot_size=8, spacing=12, contrast=1.2, mode='co
     root.set('height', str(height))
     root.set('viewBox', f'0 0 {width} {height}')
     
-    # Fundo branco
-    rect = ET.SubElement(root, 'rect')
-    rect.set('width', '100%')
-    rect.set('height', '100%')
-    rect.set('fill', 'white')
+    # Criar fundo baseado no modo
+    if mode == 'monochrome':
+        # Fundo com cor selecionada
+        rect = ET.SubElement(root, 'rect')
+        rect.set('width', '100%')
+        rect.set('height', '100%')
+        rect.set('fill', bg_color)
+    elif mode == 'gradient':
+        # Fundo sólido com cor selecionada
+        rect = ET.SubElement(root, 'rect')
+        rect.set('width', '100%')
+        rect.set('height', '100%')
+        rect.set('fill', gradient_bg_color)
+    else:
+        # Fundo branco padrão
+        rect = ET.SubElement(root, 'rect')
+        rect.set('width', '100%')
+        rect.set('height', '100%')
+        rect.set('fill', 'white')
+    
+    # Preparar cores para modos especiais
+    if mode == 'gradient':
+        grad_color1 = hex_to_rgb(gradient_color1)
+        grad_color2 = hex_to_rgb(gradient_color2)
     
     # Desenhar pontos
     for y in range(0, height, spacing):
@@ -487,15 +830,41 @@ def create_pointillism_svg(image, dot_size=8, spacing=12, contrast=1.2, mode='co
                 # Calcular intensidade
                 intensity = sum(avg_color) / (3 * 255)
                 
+                # Determinar cor e tamanho baseado no modo
                 if mode == 'colorful':
                     point_size = int(dot_size * (1.2 - intensity))
                     color = f'rgb({avg_color[0]},{avg_color[1]},{avg_color[2]})'
-                else:
+                
+                elif mode == 'monochrome':
                     if intensity > 0.8:
                         point_size = min_dot_size
                     else:
                         point_size = int(dot_size * (1.2 - intensity))
                     color = dot_color
+                
+                elif mode == 'gradient':
+                    # Calcular fator do gradiente
+                    gradient_factor = get_gradient_factor(x, y, width, height, gradient_direction)
+                    
+                    if intensity > 0.8:
+                        point_size = min_dot_size
+                    else:
+                        point_size = int(dot_size * (1.2 - intensity))
+                    
+                    # Aplicar intensidade do gradiente (mesma lógica do PNG)
+                    if gradient_influence < 0.5:
+                        # Gradiente suave: expandir além dos limites da imagem
+                        expanded_factor = (gradient_factor - 0.5) * (1 + (1 - gradient_influence)) + 0.5
+                        expanded_factor = max(0, min(1, expanded_factor))
+                    else:
+                        # Gradiente intenso: comprimir dentro da imagem
+                        compression = gradient_influence * 2  # 1 a 2
+                        compressed_factor = (gradient_factor - 0.5) * compression + 0.5
+                        compressed_factor = max(0, min(1, compressed_factor))
+                        expanded_factor = compressed_factor
+                    
+                    final_color = interpolate_color(grad_color1, grad_color2, expanded_factor)
+                    color = rgb_to_hex(final_color)
                 
                 point_size = max(min_dot_size, min(point_size, dot_size))
                 
@@ -523,14 +892,28 @@ def convert_image():
         if file.filename == '':
             return jsonify({'error': 'Nenhum arquivo selecionado'}), 400
         
-        # Parâmetros
+        # Parâmetros básicos
         dot_size = int(request.form.get('dot_size', 8))
         spacing = int(request.form.get('spacing', 12))
-        contrast = float(request.form.get('contrast', 1.2))
         min_dot_size = int(request.form.get('min_dot_size', 2))
-        mode = request.form.get('mode', 'colorful')
-        dot_color = request.form.get('dot_color', '#000000')
         export_format = request.form.get('export_format', 'png')
+        
+        # Parâmetros de melhoria da imagem
+        brightness = float(request.form.get('brightness', 1.0))
+        contrast = float(request.form.get('contrast', 1.0))
+        saturation = float(request.form.get('saturation', 1.0))
+        
+        # Parâmetros de modo
+        mode = request.form.get('mode', 'colorful')
+        
+        # Parâmetros específicos por modo
+        dot_color = request.form.get('dot_color', '#000000')
+        bg_color = request.form.get('bg_color', '#ffffff')
+        gradient_color1 = request.form.get('gradient_color1', '#000080')
+        gradient_color2 = request.form.get('gradient_color2', '#FFD700')
+        gradient_bg_color = request.form.get('gradient_bg_color', '#ffffff')
+        gradient_direction = request.form.get('gradient_direction', 'horizontal')
+        gradient_influence = float(request.form.get('gradient_influence', 0.7))
         
         # Abrir imagem
         image = Image.open(file.stream)
@@ -538,10 +921,12 @@ def convert_image():
         if export_format == 'svg':
             # Gerar SVG
             svg_content = create_pointillism_svg(
-                image, dot_size, spacing, contrast, mode, dot_color, min_dot_size
+                image, dot_size, spacing, brightness, contrast, saturation,
+                mode, dot_color, bg_color, gradient_color1, gradient_color2,
+                gradient_bg_color, gradient_direction, 
+                gradient_influence, min_dot_size
             )
             
-            svg_io = io.StringIO(svg_content)
             svg_bytes = io.BytesIO(svg_content.encode('utf-8'))
             
             return send_file(
@@ -553,7 +938,10 @@ def convert_image():
         else:
             # Gerar PNG
             result_image = create_pointillism_effect(
-                image, dot_size, spacing, contrast, mode, dot_color, min_dot_size
+                image, dot_size, spacing, brightness, contrast, saturation,
+                mode, dot_color, bg_color, gradient_color1, gradient_color2,
+                gradient_bg_color, gradient_direction, 
+                gradient_influence, min_dot_size
             )
             
             img_io = io.BytesIO()
@@ -570,8 +958,15 @@ def health_check():
     return jsonify({'status': 'ok', 'message': 'Serviço funcionando!'})
 
 if __name__ == '__main__':
-    print("🎨 Iniciando Serviço de Conversão Pontilhista...")
+    print("🎨 Iniciando Conversor Pontilhista Aprimorado...")
     print("📍 Acesse: http://localhost:5000")
+    print("✨ Melhorias implementadas:")
+    print("   🎨 Seletores separados para cor dos pontos e cor do fundo")
+    print("   🌈 Modo gradiente: gradiente apenas nos pontos + fundo sólido")
+    print("   📏 Intensidade do gradiente corrigida:")
+    print("      - 0 = gradiente suave (cores 'fora da imagem')")
+    print("      - 1 = gradiente intenso (cores 'dentro da imagem')")
+    print("   🎯 Interface mais intuitiva - removida opção de inversão")
     print("💜 Feito com carinho para minha pretinha!")
     
     app.run(host='0.0.0.0', port=5000, debug=True)
