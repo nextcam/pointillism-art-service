@@ -49,6 +49,7 @@ HTML_TEMPLATE = '''
             flex-direction: column;
             justify-content: center;
             align-items: center;
+            cursor: pointer;
         }
         .upload-section.drag-over {
             border-color: #4CAF50;
@@ -63,6 +64,7 @@ HTML_TEMPLATE = '''
             font-size: 48px;
             color: #ccc;
             margin-bottom: 10px;
+            pointer-events: none;
         }
         .upload-section.has-image .upload-icon {
             color: #4CAF50;
@@ -71,16 +73,18 @@ HTML_TEMPLATE = '''
             font-size: 16px;
             color: #666;
             margin-bottom: 15px;
+            pointer-events: none;
         }
         .upload-section.has-image .upload-text {
             color: #4CAF50;
             font-weight: bold;
         }
-        input[type="file"] {
-            margin: 10px 0;
-            padding: 10px;
-            border: 1px solid #ddd;
-            border-radius: 5px;
+        #imageFile {
+            position: absolute;
+            opacity: 0;
+            width: 100%;
+            height: 100%;
+            cursor: pointer;
         }
         .image-preview {
             max-width: 200px;
@@ -89,6 +93,7 @@ HTML_TEMPLATE = '''
             border-radius: 5px;
             box-shadow: 0 2px 5px rgba(0,0,0,0.2);
             display: none;
+            pointer-events: none;
         }
         .controls {
             display: flex;
@@ -401,39 +406,46 @@ HTML_TEMPLATE = '''
     <script>
         let currentImageData = null;
         
-        // Configurar drag and drop
+        // Elementos DOM
         const uploadSection = document.getElementById('uploadSection');
         const fileInput = document.getElementById('imageFile');
         const imagePreview = document.getElementById('imagePreview');
         const uploadIcon = document.getElementById('uploadIcon');
         const uploadText = document.getElementById('uploadText');
 
-        // Eventos de drag and drop
-        uploadSection.addEventListener('click', () => fileInput.click());
-        
-        uploadSection.addEventListener('dragover', (e) => {
-            e.preventDefault();
-            uploadSection.classList.add('drag-over');
-        });
-        
-        uploadSection.addEventListener('dragleave', (e) => {
-            e.preventDefault();
-            uploadSection.classList.remove('drag-over');
-        });
-        
-        uploadSection.addEventListener('drop', (e) => {
-            e.preventDefault();
-            uploadSection.classList.remove('drag-over');
-            const files = e.dataTransfer.files;
-            if (files.length > 0) {
-                fileInput.files = files;
-                handleFileSelect(files[0]);
+        // Event listener para mudança no input de arquivo
+        fileInput.addEventListener('change', function(e) {
+            e.stopPropagation();
+            if (this.files.length > 0) {
+                handleFileSelect(this.files[0]);
             }
         });
         
-        fileInput.addEventListener('change', (e) => {
-            if (e.target.files.length > 0) {
-                handleFileSelect(e.target.files[0]);
+        // Eventos de drag and drop APENAS na seção de upload
+        uploadSection.addEventListener('dragover', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            this.classList.add('drag-over');
+        });
+        
+        uploadSection.addEventListener('dragleave', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            // Só remove se realmente saiu da área
+            if (!this.contains(e.relatedTarget)) {
+                this.classList.remove('drag-over');
+            }
+        });
+        
+        uploadSection.addEventListener('drop', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            this.classList.remove('drag-over');
+            
+            const files = e.dataTransfer.files;
+            if (files.length > 0 && files[0].type.startsWith('image/')) {
+                fileInput.files = files;
+                handleFileSelect(files[0]);
             }
         });
         
@@ -447,7 +459,12 @@ HTML_TEMPLATE = '''
                     uploadIcon.textContent = '✅';
                     uploadText.textContent = `Imagem selecionada: ${file.name}`;
                 };
+                reader.onerror = function() {
+                    alert('Erro ao carregar a imagem. Tente novamente.');
+                };
                 reader.readAsDataURL(file);
+            } else {
+                alert('Por favor, selecione um arquivo de imagem válido.');
             }
         }
 
@@ -967,6 +984,7 @@ if __name__ == '__main__':
     print("      - 0 = gradiente suave (cores 'fora da imagem')")
     print("      - 1 = gradiente intenso (cores 'dentro da imagem')")
     print("   🎯 Interface mais intuitiva - removida opção de inversão")
+    print("   🔧 Upload de imagens corrigido - sem duplicação de eventos")
     print("💜 Feito com carinho para minha pretinha!")
     
     app.run(host='0.0.0.0', port=5000, debug=True)
