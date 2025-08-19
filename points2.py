@@ -49,7 +49,6 @@ HTML_TEMPLATE = '''
             flex-direction: column;
             justify-content: center;
             align-items: center;
-            cursor: pointer;
         }
         .upload-section.drag-over {
             border-color: #4CAF50;
@@ -64,7 +63,6 @@ HTML_TEMPLATE = '''
             font-size: 48px;
             color: #ccc;
             margin-bottom: 10px;
-            pointer-events: none;
         }
         .upload-section.has-image .upload-icon {
             color: #4CAF50;
@@ -73,18 +71,16 @@ HTML_TEMPLATE = '''
             font-size: 16px;
             color: #666;
             margin-bottom: 15px;
-            pointer-events: none;
         }
         .upload-section.has-image .upload-text {
             color: #4CAF50;
             font-weight: bold;
         }
-        #imageFile {
-            position: absolute;
-            opacity: 0;
-            width: 100%;
-            height: 100%;
-            cursor: pointer;
+        input[type="file"] {
+            margin: 10px 0;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
         }
         .image-preview {
             max-width: 200px;
@@ -93,7 +89,6 @@ HTML_TEMPLATE = '''
             border-radius: 5px;
             box-shadow: 0 2px 5px rgba(0,0,0,0.2);
             display: none;
-            pointer-events: none;
         }
         .controls {
             display: flex;
@@ -322,7 +317,7 @@ HTML_TEMPLATE = '''
                 </div>
                 <div class="control-group">
                     <label for="gradientInfluence">Intensidade do Gradiente: <span id="gradientInfluenceValue">0.7</span></label>
-                    <input type="range" id="gradientInfluence" min="0" max="1" step="0.1" value="0.7">
+                    <input type="range" id="gradientInfluence" min="0" max="1" step="0.01" value="0.7">
                     <small style="color: #666; font-size: 12px; display: block; margin-top: 5px;">
                         0 = gradiente suave (cores "fora da imagem"), 1 = gradiente intenso (cores "dentro da imagem")
                     </small>
@@ -406,46 +401,39 @@ HTML_TEMPLATE = '''
     <script>
         let currentImageData = null;
         
-        // Elementos DOM
+        // Configurar drag and drop
         const uploadSection = document.getElementById('uploadSection');
         const fileInput = document.getElementById('imageFile');
         const imagePreview = document.getElementById('imagePreview');
         const uploadIcon = document.getElementById('uploadIcon');
         const uploadText = document.getElementById('uploadText');
 
-        // Event listener para mudança no input de arquivo
-        fileInput.addEventListener('change', function(e) {
-            e.stopPropagation();
-            if (this.files.length > 0) {
-                handleFileSelect(this.files[0]);
-            }
+        // Eventos de drag and drop
+        uploadSection.addEventListener('click', () => fileInput.click());
+        
+        uploadSection.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            uploadSection.classList.add('drag-over');
         });
         
-        // Eventos de drag and drop APENAS na seção de upload
-        uploadSection.addEventListener('dragover', function(e) {
+        uploadSection.addEventListener('dragleave', (e) => {
             e.preventDefault();
-            e.stopPropagation();
-            this.classList.add('drag-over');
+            uploadSection.classList.remove('drag-over');
         });
         
-        uploadSection.addEventListener('dragleave', function(e) {
+        uploadSection.addEventListener('drop', (e) => {
             e.preventDefault();
-            e.stopPropagation();
-            // Só remove se realmente saiu da área
-            if (!this.contains(e.relatedTarget)) {
-                this.classList.remove('drag-over');
-            }
-        });
-        
-        uploadSection.addEventListener('drop', function(e) {
-            e.preventDefault();
-            e.stopPropagation();
-            this.classList.remove('drag-over');
-            
+            uploadSection.classList.remove('drag-over');
             const files = e.dataTransfer.files;
-            if (files.length > 0 && files[0].type.startsWith('image/')) {
+            if (files.length > 0) {
                 fileInput.files = files;
                 handleFileSelect(files[0]);
+            }
+        });
+        
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files.length > 0) {
+                handleFileSelect(e.target.files[0]);
             }
         });
         
@@ -459,12 +447,7 @@ HTML_TEMPLATE = '''
                     uploadIcon.textContent = '✅';
                     uploadText.textContent = `Imagem selecionada: ${file.name}`;
                 };
-                reader.onerror = function() {
-                    alert('Erro ao carregar a imagem. Tente novamente.');
-                };
                 reader.readAsDataURL(file);
-            } else {
-                alert('Por favor, selecione um arquivo de imagem válido.');
             }
         }
 
@@ -622,21 +605,42 @@ def interpolate_color(color1, color2, factor):
     return tuple(int(color1[i] + (color2[i] - color1[i]) * factor) for i in range(3))
 
 def get_gradient_factor(x, y, width, height, direction):
-    """Calcula o fator do gradiente baseado na posição e direção"""
+    """Calcula o fator do gradiente normalizado (0..1) baseado na posição e direção."""
+    # normalizar coordenadas (evita divisão por zero)
+    w = max(width - 1, 1)
+    h = max(height - 1, 1)
+    nx = x / w
+    ny = y / h
+
     if direction == 'horizontal':
-        return x / width
+        return nx
     elif direction == 'vertical':
-        return y / height
+        return ny
     elif direction == 'diagonal1':  # ↘
-        return (x + y) / (width + height)
+        # média das duas direções
+        return 0.5 * (nx + ny)
     elif direction == 'diagonal2':  # ↙
-        return (width - x + y) / (width + height)
+        # usa 1-nx para inverter horizontalmente
+        return 0.5 * ((1.0 - nx) + ny)
     elif direction == 'radial':
-        center_x, center_y = width / 2, height / 2
-        max_distance = math.sqrt((width/2)**2 + (height/2)**2)
-        distance = math.sqrt((x - center_x)**2 + (y - center_y)**2)
+        cx, cy = 0.5, 0.5
+        # usa coordenadas normalizadas para distância
+        dx = nx - cx
+        dy = ny - cy
+        max_distance = math.sqrt(0.5**2 + 0.5**2)
+        distance = math.sqrt(dx*dx + dy*dy)
         return min(distance / max_distance, 1.0)
-    return 0
+    return 0.0
+
+def adjust_gradient_factor(raw_factor, influence):
+    """
+    Ajusta o fator do gradiente usando uma função sigmoide baseada em tanh.
+    influence: 0.0 -> suave; 1.0 -> muito nítido.
+    """
+    # scale controla a inclinação da transição; ajuste o multiplicador para tuning
+    scale = 1.0 + influence * 12.0  # 1 .. 13 (tune se quiser menos/more)
+    # tanh gera uma S-curve centrada em 0.5; retorno em 0..1
+    return 0.5 * (1.0 + math.tanh((raw_factor - 0.5) * scale))
 
 def enhance_image(image, brightness=1.0, contrast=1.0, saturation=1.0):
     """Aplica melhorias à imagem"""
@@ -733,32 +737,20 @@ def create_pointillism_effect(image, dot_size=8, spacing=12, brightness=1.0, con
                     point_color = dot_rgb
                 
                 elif mode == 'gradient':
-                    # Calcular fator do gradiente para esta posição
+                    # dentro do branch mode == 'gradient' (substitua a parte antiga)
                     gradient_factor = get_gradient_factor(x, y, width, height, gradient_direction)
-                    
+
                     if intensity > 0.8:
                         point_size = min_dot_size
                     else:
                         point_size = int(dot_size * (1.2 - intensity))
-                    
-                    # Aplicar intensidade do gradiente:
-                    # gradient_influence próximo de 0: gradiente suave (cores "fora")
-                    # gradient_influence próximo de 1: gradiente intenso (cores "dentro")
-                    
-                    # Expandir ou comprimir o gradiente baseado na intensidade
-                    if gradient_influence < 0.5:
-                        # Gradiente suave: expandir além dos limites da imagem
-                        expanded_factor = (gradient_factor - 0.5) * (1 + (1 - gradient_influence)) + 0.5
-                        expanded_factor = max(0, min(1, expanded_factor))
-                    else:
-                        # Gradiente intenso: comprimir dentro da imagem
-                        compression = gradient_influence * 2  # 1 a 2
-                        compressed_factor = (gradient_factor - 0.5) * compression + 0.5
-                        compressed_factor = max(0, min(1, compressed_factor))
-                        expanded_factor = compressed_factor
-                    
-                    point_color = interpolate_color(grad_color1, grad_color2, expanded_factor)
-                
+
+                    # novo: ajustar o fator com a função sigmoid/tanh
+                    adjusted_factor = adjust_gradient_factor(gradient_factor, gradient_influence)
+
+                    # interpolar entre as cores usando o fator ajustado
+                    point_color = interpolate_color(grad_color1, grad_color2, adjusted_factor)
+
                 point_size = max(min_dot_size, min(point_size, dot_size))
                 
                 # Desenhar ponto circular
@@ -860,29 +852,17 @@ def create_pointillism_svg(image, dot_size=8, spacing=12, brightness=1.0, contra
                     color = dot_color
                 
                 elif mode == 'gradient':
-                    # Calcular fator do gradiente
                     gradient_factor = get_gradient_factor(x, y, width, height, gradient_direction)
-                    
+
                     if intensity > 0.8:
                         point_size = min_dot_size
                     else:
                         point_size = int(dot_size * (1.2 - intensity))
-                    
-                    # Aplicar intensidade do gradiente (mesma lógica do PNG)
-                    if gradient_influence < 0.5:
-                        # Gradiente suave: expandir além dos limites da imagem
-                        expanded_factor = (gradient_factor - 0.5) * (1 + (1 - gradient_influence)) + 0.5
-                        expanded_factor = max(0, min(1, expanded_factor))
-                    else:
-                        # Gradiente intenso: comprimir dentro da imagem
-                        compression = gradient_influence * 2  # 1 a 2
-                        compressed_factor = (gradient_factor - 0.5) * compression + 0.5
-                        compressed_factor = max(0, min(1, compressed_factor))
-                        expanded_factor = compressed_factor
-                    
-                    final_color = interpolate_color(grad_color1, grad_color2, expanded_factor)
+
+                    adjusted_factor = adjust_gradient_factor(gradient_factor, gradient_influence)
+                    final_color = interpolate_color(grad_color1, grad_color2, adjusted_factor)
                     color = rgb_to_hex(final_color)
-                
+
                 point_size = max(min_dot_size, min(point_size, dot_size))
                 
                 if point_size > 0:
@@ -984,7 +964,6 @@ if __name__ == '__main__':
     print("      - 0 = gradiente suave (cores 'fora da imagem')")
     print("      - 1 = gradiente intenso (cores 'dentro da imagem')")
     print("   🎯 Interface mais intuitiva - removida opção de inversão")
-    print("   🔧 Upload de imagens corrigido - sem duplicação de eventos")
     print("💜 Feito com carinho para minha pretinha!")
     
     app.run(host='0.0.0.0', port=5000, debug=True)
